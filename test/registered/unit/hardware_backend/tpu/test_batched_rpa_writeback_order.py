@@ -128,5 +128,38 @@ class TestBatchedRpaPrefixWritebackOrdering(CustomTestCase):
                             self.assertEqual(wb_qs, [])
 
 
+@unittest.skipUnless(importlib.util.find_spec("jax"), "requires JAX")
+class TestBatchedRpaIgnoredTileFlags(CustomTestCase):
+    def test_a_set_flag_the_call_cannot_honor_warns_once(self):
+        """SGLANG_TPU_RPA_ONES_V on a head_dim 128 model used to turn itself off silently."""
+        import jax.numpy as jnp
+
+        from sglang_tpu.attention.pallas.batched_rpa import configs, wrapper
+        from sglang_tpu.envs import envs
+
+        def serve(ones_v):
+            return configs.ServingConfigs(
+                num_seqs=1,
+                num_page_indices=4,
+                total_q_tokens=16,
+                dtype_q=jnp.bfloat16,
+                dtype_kv=jnp.bfloat16,
+                dtype_out=jnp.bfloat16,
+                page_size=256,
+                kv_layout=configs.KVLayout.SEQ_ALONG_LANE,
+                ones_v=ones_v,
+            )
+
+        wrapper._warn_tile_flag_ignored.cache_clear()
+        self.addCleanup(wrapper._warn_tile_flag_ignored.cache_clear)
+        with envs.SGLANG_TPU_RPA_ONES_V.override(True):
+            with self.assertLogs(wrapper.logger, "WARNING") as logs:
+                wrapper._warn_ignored_tile_flags(serve(ones_v=False), head_dim=128)
+            self.assertIn("SGLANG_TPU_RPA_ONES_V", logs.output[0])
+            with self.assertNoLogs(wrapper.logger, "WARNING"):
+                wrapper._warn_ignored_tile_flags(serve(ones_v=False), head_dim=128)
+                wrapper._warn_ignored_tile_flags(serve(ones_v=True), head_dim=64)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,8 @@ Note: batched_rpa is build on top / derived from RPA3.
 """
 
 import dataclasses
+import functools
+import logging
 import math
 
 import jax
@@ -44,6 +46,8 @@ from sglang_tpu.attention.pallas.batched_rpa import (
     utils,
 )
 from sglang_tpu.envs import envs
+
+logger = logging.getLogger(__name__)
 
 
 def prepare_inputs(
@@ -213,6 +217,36 @@ def get_kv_cache_shape(
         kv_packing,
         utils.align_to(actual_head_dim, num_lanes),
     )
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_tile_flag_ignored(flag: str, head_dim: int, kv_layout) -> None:
+    logger.warning(
+        "%s is set but ignored for attention with head_dim=%d, %s: the call does not "
+        "meet the flag's conditions (sglang_tpu/envs.py) and runs the default tile.",
+        flag,
+        head_dim,
+        kv_layout.name,
+    )
+
+
+def _warn_ignored_tile_flags(serve_cfgs: configs.ServingConfigs, head_dim: int) -> None:
+    """Warns once per flag and geometry when a prefill tile opt-in is set but off."""
+    for flag, requested, active in (
+        (
+            "SGLANG_TPU_RPA_EXP2_SOFTMAX",
+            envs.SGLANG_TPU_RPA_EXP2_SOFTMAX.get(),
+            serve_cfgs.exp2_softmax,
+        ),
+        ("SGLANG_TPU_RPA_ONES_V", envs.SGLANG_TPU_RPA_ONES_V.get(), serve_cfgs.ones_v),
+        (
+            "SGLANG_TPU_RPA_TRANSPOSED",
+            envs.SGLANG_TPU_RPA_TRANSPOSED.get(),
+            serve_cfgs.transposed,
+        ),
+    ):
+        if requested and not active:
+            _warn_tile_flag_ignored(flag, head_dim, serve_cfgs.kv_layout)
 
 
 def _transposed_prefill_block_sizes(
@@ -949,6 +983,7 @@ def ragged_paged_attention(
         ),
         mask_invalid_v=mask_invalid_v,
     )
+    _warn_ignored_tile_flags(serve_cfgs, head_dim)
 
     q_hbm, new_kv_hbm = prepare_inputs(
         queries,
